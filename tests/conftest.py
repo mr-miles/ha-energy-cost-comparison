@@ -45,6 +45,7 @@ _mod("homeassistant.components.recorder.statistics",
 _mod("homeassistant.components.energy",
      async_get_manager=lambda hass: None)
 _mod("homeassistant.util")
+_mod("homeassistant.config_entries", ConfigEntry=object)
 
 # voluptuous — schema decorators are called at import time
 _vol = _mod("voluptuous")

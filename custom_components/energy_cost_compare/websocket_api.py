@@ -65,45 +65,61 @@ async def ws_weekday_average(
         py_wd = today_midnight.weekday()   # 0=Mon … 6=Sun
         js_weekday = (py_wd + 1) % 7      # 0=Sun … 6=Sat
 
-    # ── Read cost stat IDs from the energy manager ─────────────────────────
-    # This is the same data source the browser was querying via energy/get_prefs.
+    # ── Read cost sources from the energy manager ──────────────────────────
     try:
         manager = await async_get_manager(hass)
     except Exception as exc:  # noqa: BLE001
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(exc))
         return
 
-    statistic_ids = _cost_stat_ids_from_prefs(manager.data)
+    cost_sources = _cost_sources_from_prefs(manager.data)
 
-    if not statistic_ids:
+    if not cost_sources:
         connection.send_result(msg["id"], {"avg": [], "std_dev": [], "day_count": 0})
         return
 
     # ── Query the recorder ─────────────────────────────────────────────────
     hist_start = today_midnight - timedelta(weeks=weeks)
 
+    stat_ids    = {s["stat_id"]    for s in cost_sources if s["mode"] == "stat"}
+    energy_ids  = {s["energy_id"]  for s in cost_sources if s["mode"] != "stat"}
+    price_ids   = {s["price_id"]   for s in cost_sources if s["mode"] == "dynamic"}
+
     try:
         recorder = get_instance(hass)
-        raw: dict[str, list[dict]] = await recorder.async_add_executor_job(
-            statistics_during_period,
-            hass,
-            hist_start,
-            today_midnight,   # exclusive of today
-            set(statistic_ids),
-            "hour",
-            None,             # units — None keeps the native unit
-            {"change", "sum"},
+
+        async def _fetch(ids, units, types):
+            if not ids:
+                return {}
+            return await recorder.async_add_executor_job(
+                statistics_during_period,
+                hass, hist_start, today_midnight,
+                ids, "hour", units, types,
+            )
+
+        import asyncio
+        raw_cost, raw_energy, raw_price = await asyncio.gather(
+            _fetch(stat_ids,   None,               {"change", "sum"}),
+            _fetch(energy_ids, {"energy": "kWh"},  {"change", "sum"}),
+            _fetch(price_ids,  None,               {"mean"}),
         )
     except Exception as exc:  # noqa: BLE001
         connection.send_error(msg["id"], websocket_api.ERR_UNKNOWN_ERROR, str(exc))
         return
 
-    result = _compute_average(raw, statistic_ids, js_weekday)
+    result = _compute_average(raw_cost, raw_energy, raw_price, cost_sources, js_weekday)
     connection.send_result(msg["id"], result)
 
 
-def _cost_stat_ids_from_prefs(prefs: Any) -> list[str]:
-    """Extract cost statistic IDs from energy manager preferences.
+def _cost_sources_from_prefs(prefs: Any) -> list[dict]:
+    """Extract cost sources from energy manager preferences.
+
+    Returns a list of dicts with keys:
+      mode       — "stat" | "fixed" | "dynamic"
+      stat_id    — (stat mode)    pre-recorded cost statistic ID
+      energy_id  — (fixed/dynamic) energy consumption statistic ID
+      price      — (fixed mode)   unit rate as a float
+      price_id   — (dynamic mode) price-per-unit statistic ID
 
     Works whether prefs is a TypedDict (dict subclass) or a dataclass,
     since both are present across different HA versions.
@@ -117,15 +133,23 @@ def _cost_stat_ids_from_prefs(prefs: Any) -> list[str]:
         except (TypeError, KeyError):
             return getattr(obj, key, default)
 
-    ids: list[str] = []
+    sources: list[dict] = []
     for source in _get(prefs, "energy_sources", []):
         if _get(source, "type") != "grid":
             continue
         for flow in _get(source, "flow_from", []):
-            stat_cost = _get(flow, "stat_cost")
+            stat_cost   = _get(flow, "stat_cost")
+            energy_id   = _get(flow, "stat_energy_from")
+            fixed_price = _get(flow, "number_energy_price")
+            price_id    = _get(flow, "entity_energy_price")
+
             if stat_cost:
-                ids.append(stat_cost)
-    return ids
+                sources.append({"mode": "stat", "stat_id": stat_cost})
+            elif energy_id and fixed_price is not None:
+                sources.append({"mode": "fixed", "energy_id": energy_id, "price": float(fixed_price)})
+            elif energy_id and price_id:
+                sources.append({"mode": "dynamic", "energy_id": energy_id, "price_id": price_id})
+    return sources
 
 
 # ---------------------------------------------------------------------------
@@ -133,11 +157,18 @@ def _cost_stat_ids_from_prefs(prefs: Any) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def _compute_average(
-    raw: dict[str, list[dict]],
-    statistic_ids: list[str],
+    raw_cost: dict[str, list[dict]],
+    raw_energy: dict[str, list[dict]],
+    raw_price: dict[str, list[dict]],
+    cost_sources: list[dict],
     js_weekday: int,
 ) -> dict[str, Any]:
     """Group hourly rows by matching weekday, compute cumulative avg + std dev.
+
+    Supports three cost modes:
+      stat    — pre-recorded cost statistic (raw_cost)
+      fixed   — energy_kWh × fixed unit rate
+      dynamic — energy_kWh × mean price-per-kWh from a price statistic
 
     js_weekday follows JS Date.getDay() convention (0 = Sunday).
     Python datetime.weekday() is 0 = Monday, so we convert.
@@ -145,20 +176,42 @@ def _compute_average(
     # JS → Python weekday: JS 0(Sun)→Py 6, JS 1(Mon)→Py 0, …
     py_weekday = (js_weekday - 1) % 7
 
-    # Aggregate all stat IDs into combined hourly cost keyed by local datetime.
-    # We process each stat ID's rows in chronological order so that sum-deltas
-    # (fallback when "change" is absent) are always consecutive.
+    # Aggregate all sources into combined hourly cost keyed by local datetime.
     combined: dict[datetime, float] = {}
 
-    for stat_id in statistic_ids:
-        rows = sorted(raw.get(stat_id, []), key=lambda r: _row_start_ts(r))
-        prev_sum: float | None = None
+    for src in cost_sources:
+        if src["mode"] == "stat":
+            rows = sorted(raw_cost.get(src["stat_id"], []), key=_row_start_ts)
+            prev_sum: float | None = None
+            for row in rows:
+                local_dt = _row_local_dt(row)
+                cost = _row_cost(row, prev_sum)
+                prev_sum = row.get("sum", prev_sum)
+                combined[local_dt] = combined.get(local_dt, 0.0) + cost
 
-        for row in rows:
-            local_dt = _row_local_dt(row)
-            cost = _row_cost(row, prev_sum)
-            prev_sum = row.get("sum", prev_sum)
-            combined[local_dt] = combined.get(local_dt, 0.0) + cost
+        elif src["mode"] == "fixed":
+            rows = sorted(raw_energy.get(src["energy_id"], []), key=_row_start_ts)
+            prev_sum = None
+            for row in rows:
+                local_dt = _row_local_dt(row)
+                energy_kwh = _row_cost(row, prev_sum)   # _row_cost gives delta for energy rows too
+                prev_sum = row.get("sum", prev_sum)
+                combined[local_dt] = combined.get(local_dt, 0.0) + energy_kwh * src["price"]
+
+        elif src["mode"] == "dynamic":
+            # Build per-hour mean price lookup from the price stat rows
+            price_lookup: dict[datetime, float] = {}
+            for row in raw_price.get(src["price_id"], []):
+                price_lookup[_row_local_dt(row)] = float(row.get("mean") or 0)
+
+            rows = sorted(raw_energy.get(src["energy_id"], []), key=_row_start_ts)
+            prev_sum = None
+            for row in rows:
+                local_dt = _row_local_dt(row)
+                energy_kwh = _row_cost(row, prev_sum)
+                prev_sum = row.get("sum", prev_sum)
+                rate = price_lookup.get(local_dt, 0.0)
+                combined[local_dt] = combined.get(local_dt, 0.0) + energy_kwh * rate
 
     # Group by date, keep only rows whose weekday matches
     by_date: dict[str, list[float]] = {}
