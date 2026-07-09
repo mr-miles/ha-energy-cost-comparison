@@ -17,18 +17,19 @@ Instead of sending ~840 raw recorder rows to the browser, this integration queri
 
 ### Via HACS
 
-1. HACS → Integrations → ⋮ → **Custom repositories**
-2. URL: `https://github.com/mr-miles/ha-energy-cost-comparison` · Category: **Integration**
-3. Install **Energy Cost Compare** and restart HA
-4. Add to `configuration.yaml`:
-   ```yaml
-   energy_cost_compare:
-   ```
-5. Restart HA again
+1. HACS → ⋮ → **Custom repositories**
+2. URL: `https://github.com/mr-miles/ha-energy-cost-comparison` · Category: **Integration** → Add
+3. Find **Energy Cost Compare** → **Download**
+4. Restart HA
+5. **Settings → Integrations → Add Integration** → search "Energy Cost Compare" → **Submit**
+
+No `configuration.yaml` changes needed.
 
 ### Manually
 
-Copy `custom_components/energy_cost_compare/` to your HA config directory, then follow steps 4–5 above.
+1. Copy `custom_components/energy_cost_compare/` to your HA config directory
+2. Restart HA
+3. **Settings → Integrations → Add Integration** → search "Energy Cost Compare" → **Submit**
 
 ---
 

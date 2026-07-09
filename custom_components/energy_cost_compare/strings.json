@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Energy Cost Compare",
+        "description": "Adds server-side weekday cost averaging for the Energy Cost Cards. No options to configure."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured."
+    }
+  }
+}

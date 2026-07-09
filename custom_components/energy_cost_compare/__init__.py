@@ -3,23 +3,24 @@
 Exposes a single WebSocket command:
     energy_cost_compare/weekday_average
 
-No config entries, no entities, no UI. Add to configuration.yaml:
-
-    energy_cost_compare:
-
-Then restart HA. The command is available immediately to any Lovelace card
-on the same WebSocket connection.
+Install via HACS, restart HA, then add through Settings → Integrations.
+No configuration.yaml entry needed.
 """
 from __future__ import annotations
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 DOMAIN = "energy_cost_compare"
 
 
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register WebSocket API commands."""
-    from . import websocket_api  # local import to keep startup fast
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Register WebSocket API commands when a config entry is loaded."""
+    from . import websocket_api
 
     websocket_api.async_setup(hass)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
