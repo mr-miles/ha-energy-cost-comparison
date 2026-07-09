@@ -1,0 +1,10 @@
+{
+  "domain": "energy_cost_compare",
+  "name": "Energy Cost Compare",
+  "version": "1.0.0",
+  "documentation": "",
+  "dependencies": ["recorder", "energy"],
+  "codeowners": [],
+  "requirements": [],
+  "iot_class": "local_polling"
+}
