@@ -1,6 +1,4 @@
 {
-  "name": "Energy Cost Graph Card",
-  "render_readme": true,
-  "filename": "energy-cost-graph-card.js",
-  "content_in_root": true
+  "name": "Energy Cost Compare",
+  "render_readme": true
 }
